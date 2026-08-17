@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gameknightprints/gkp-orcaslicer-bridge/schemas/external-slicer-job-v1.schema.json",
+  "title": "GKP external slicer job envelope version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["envelopeVersion", "jobId", "createdAt", "expiresAt", "payload"],
+  "properties": {
+    "envelopeVersion": { "const": 1 },
+    "jobId": { "type": "string", "format": "uuid" },
+    "createdAt": { "type": "integer", "minimum": 0 },
+    "expiresAt": { "type": "integer", "minimum": 0 },
+    "payload": {
+      "type": "object",
+      "required": ["schemaVersion", "jobId", "slicer", "sourceFile", "totals", "materials"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "jobId": { "type": "string", "format": "uuid" },
+        "slicer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name", "version"],
+          "properties": {
+            "id": { "const": "orca-slicer" },
+            "name": { "const": "OrcaSlicer" },
+            "version": { "type": "string", "maxLength": 64 }
+          }
+        },
+        "sourceFile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "classification"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[^/\\\\]+\\.(?:3mf|stl)$" },
+            "classification": { "enum": ["3mf-sliced", "stl-mesh"] }
+          }
+        },
+        "totals": {
+          "type": "object",
+          "properties": {
+            "printTimeSeconds": { "type": "integer", "minimum": 1 },
+            "filamentWeightGrams": { "type": "number", "exclusiveMinimum": 0 }
+          },
+          "minProperties": 1
+        },
+        "materials": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "weightGrams"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "weightGrams": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

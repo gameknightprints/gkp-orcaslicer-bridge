@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Contract and parser tests
+        run: python -m unittest discover -s tests -v
+      - name: Reproducible release build
+        run: python scripts/build_release.py
+      - name: Verify deterministic artifact
+        shell: pwsh
+        run: |
+          $first = (Get-FileHash dist/gkp-orcaslicer-bridge-0.1.0-alpha.1.zip -Algorithm SHA256).Hash
+          python scripts/build_release.py
+          $second = (Get-FileHash dist/gkp-orcaslicer-bridge-0.1.0-alpha.1.zip -Algorithm SHA256).Hash
+          if ($first -ne $second) { throw "Release artifact is not deterministic" }
+

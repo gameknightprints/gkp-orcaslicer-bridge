@@ -1,0 +1,12 @@
+[project]
+name = "gkp-orcaslicer-bridge"
+version = "0.1.0a1"
+description = "Independent OrcaSlicer adapter for the versioned local GKP bridge contract"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Game kNight Prints" }]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/gameknightprints/gkp-orcaslicer-bridge"
+

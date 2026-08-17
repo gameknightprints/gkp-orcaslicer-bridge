@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gameknightprints/gkp-orcaslicer-bridge/schemas/bridge-manifest.schema.json",
+  "title": "GKP local bridge manifest version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "envelopeVersion",
+    "jobDirectory",
+    "jobSchemaVersion",
+    "maxEnvelopeBytes",
+    "maxPayloadBytes",
+    "protocolScheme",
+    "protocolUrlTemplate",
+    "schemaVersion",
+    "ttlSeconds",
+    "updatedAt"
+  ],
+  "properties": {
+    "envelopeVersion": { "const": 1 },
+    "jobDirectory": { "type": "string", "minLength": 3 },
+    "jobSchemaVersion": { "const": 1 },
+    "maxEnvelopeBytes": { "type": "integer", "minimum": 1 },
+    "maxPayloadBytes": { "type": "integer", "minimum": 1 },
+    "protocolScheme": { "const": "gkp" },
+    "protocolUrlTemplate": { "type": "string", "minLength": 1 },
+    "schemaVersion": { "const": 1 },
+    "ttlSeconds": { "type": "integer", "minimum": 1, "maximum": 300 },
+    "updatedAt": { "type": "string", "minLength": 1 }
+  }
+}
