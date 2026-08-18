@@ -22,13 +22,19 @@ class _ExecutionResult:
         return {"status": status, "message": message, "data": data}
 
 
-def load_plugin():
+def load_plugin(plater=None, model=None, preset_bundle=None):
     fake_orca = types.ModuleType("orca")
     fake_orca.base = object
     fake_orca.plugin = lambda cls: cls
     fake_orca.register_capability = lambda capability: capability
     fake_orca.ExecutionResult = _ExecutionResult
     fake_orca.PluginResult = types.SimpleNamespace(RecoverableError="recoverable-error")
+    fake_orca.script = types.SimpleNamespace(ScriptPluginCapabilityBase=object)
+    fake_orca.host = types.SimpleNamespace(
+        plater=lambda: plater,
+        model=lambda: model,
+        preset_bundle=lambda: preset_bundle,
+    )
     fake_orca.slicing = types.SimpleNamespace(
         SlicingPipelineCapabilityBase=object,
         Step=types.SimpleNamespace(
@@ -37,6 +43,8 @@ def load_plugin():
             psGCodePostProcess="post-process",
         ),
     )
+    fake_orca._registered_capabilities = []
+    fake_orca.register_capability = fake_orca._registered_capabilities.append
     sys.modules["orca"] = fake_orca
 
     path = Path(__file__).parents[1] / "plugin" / "gkp_orcaslicer_bridge.py"

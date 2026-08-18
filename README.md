@@ -4,7 +4,7 @@ An independently versioned, open-source OrcaSlicer integration component for
 the local GKP slicer bridge. It normalizes bounded slicer output into the public
 GKP bridge job contract. It contains no proprietary GKP business logic.
 
-- Current adapter version: **0.2.0-alpha.1**
+- Current development adapter version: **0.3.0-alpha.1**
 - License: **MIT**
 - Compatibility: bridge manifest `1`, external slicer job `1`, envelope `1`
 
@@ -53,10 +53,26 @@ that spool while it is running, but this alpha does not wake a closed GKP app.
 The adapter fails closed if Orca's audit policy rejects the write. GKP will not
 modify or redistribute OrcaSlicer to bypass this boundary.
 
+## One-click action development
+
+Version `0.3.0-alpha.1` registers a documented Script capability named
+`Send to GKP`. It validates the already configured and active slicing-pipeline
+capability, then calls Orca's narrow `Plater.export_gcode_to_temp()` host method.
+That method is proposed upstream and is intentionally responsible for choosing,
+owning, and deleting the temporary G-code path. The adapter never supplies an
+arbitrary destination and does not automate Orca's UI.
+
+On Orca builds without that public method, the action fails closed with a clear
+recoverable message. The existing export-triggered `0.2.0-alpha.1` flow remains
+the supported released behavior until the upstream host API is available and
+verified. The generic API proposal is tracked in
+[OrcaSlicer/OrcaSlicer#15284](https://github.com/OrcaSlicer/OrcaSlicer/pull/15284).
+
 Official references:
 
 - [OrcaSlicer plugin development](https://github.com/OrcaSlicer/OrcaSlicer_WIKI/blob/main/developer_reference/plugin_development/plugin_development.md)
 - [Slicing pipeline API](https://github.com/OrcaSlicer/OrcaSlicer_WIKI/blob/main/developer_reference/plugin_development/api_reference/slicing.md)
+- [Actions Speed Dial](https://github.com/OrcaSlicer/OrcaSlicer_WIKI/blob/main/plugins/plugins_speed_dial.md)
 - [Plugin audit hook](https://github.com/OrcaSlicer/OrcaSlicer_WIKI/blob/main/developer_reference/plugin_development/plugin_audit_hook.md)
 
 ## Development

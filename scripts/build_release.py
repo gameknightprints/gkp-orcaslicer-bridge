@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).parents[1]
-VERSION = "0.2.0-alpha.1"
+VERSION = "0.3.0-alpha.1"
 TAG = f"v{VERSION}"
 ARTIFACT = f"gkp-orcaslicer-bridge-{VERSION}.zip"
 DIST = ROOT / "dist"

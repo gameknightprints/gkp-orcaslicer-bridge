@@ -3,6 +3,20 @@
 All notable changes to the GKP OrcaSlicer Bridge are documented here. This
 project is versioned independently from GKP - 3D Print Calculator.
 
+## [0.3.0-alpha.1] - Unreleased
+
+### Added
+
+- `Send to GKP` Script capability for OrcaSlicer's Actions Speed Dial.
+- Fail-closed feature detection for the proposed host-owned temporary G-code export API.
+- Shared validation of the active slicing-pipeline configuration before scheduling an export.
+- Fresh UI-thread model/preset snapshot binding when Orca can reuse an existing valid slice.
+
+### Security
+
+- The adapter cannot select an arbitrary export destination, automate Orca's UI, or bypass
+  the plugin audit policy. Orca owns the temporary path and its cleanup lifecycle.
+
 ## [0.2.0-alpha.1] - 2026-08-18
 
 ### Added
