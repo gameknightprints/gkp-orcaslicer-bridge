@@ -14,7 +14,7 @@ class ContractTests(unittest.TestCase):
     def test_contract_versions_are_independent_of_gkp_application_version(self):
         self.assertEqual(plugin.JOB_SCHEMA_VERSION, 1)
         self.assertEqual(plugin.ENVELOPE_VERSION, 1)
-        self.assertEqual(plugin.ADAPTER_VERSION, "0.2.0-alpha.1")
+        self.assertEqual(plugin.ADAPTER_VERSION, "0.3.0-alpha.1")
         self.assertFalse(hasattr(plugin, "GKP_APPLICATION_VERSION"))
 
     def test_source_detection_exports_only_one_safe_basename(self):

@@ -6,7 +6,7 @@
 # name = "GKP OrcaSlicer Bridge"
 # description = "Exports bounded slicer statistics to the public GKP bridge contract."
 # author = "Game kNight Prints"
-# version = "0.2.0-alpha.1"
+# version = "0.3.0-alpha.1"
 # ///
 
 """Independent OrcaSlicer adapter for the public GKP local bridge contract.
@@ -31,7 +31,7 @@ from typing import Any
 import orca
 
 
-ADAPTER_VERSION = "0.2.0-alpha.1"
+ADAPTER_VERSION = "0.3.0-alpha.1"
 JOB_SCHEMA_VERSION = 1
 ENVELOPE_VERSION = 1
 SUPPORTED_CHANNELS = ("gkp", "gkp-beta", "gkp-test")
@@ -40,6 +40,7 @@ MAX_MATERIALS = 200
 JOB_TTL_SECONDS = 5 * 60
 MAX_ENVELOPE_BYTES = 540672
 SLICE_SNAPSHOT_MAX_AGE_SECONDS = 15 * 60
+_active_pipeline: Any | None = None
 
 PIPELINE_CONFIG_KEYS = (
     "print_settings_id",
@@ -239,6 +240,28 @@ def capture_slice_snapshot(ctx: Any, now_ms: int | None = None) -> dict[str, Any
         "sourceFileName": _snapshot_source_name(objects),
         "objects": objects,
         "resolvedConfig": _config_values(ctx, PIPELINE_CONFIG_KEYS),
+    }
+
+
+def capture_host_snapshot(now_ms: int | None = None) -> dict[str, Any]:
+    """Capture the UI-thread model/preset state before a one-click export."""
+
+    model = orca.host.model()
+    preset_bundle = orca.host.preset_bundle()
+    model_hash, objects = _model_fingerprint(model)
+    config: dict[str, Any] = {}
+    for key in PIPELINE_CONFIG_KEYS:
+        try:
+            config[key] = _json_value(preset_bundle.full_config_value(key))
+        except Exception as error:
+            config[key] = {"error": type(error).__name__}
+    return {
+        "capturedAtEpochMs": int(now_ms if now_ms is not None else time.time() * 1000),
+        "activePlateIndex": int(model.current_plate_index()),
+        "modelFingerprintSha256": model_hash,
+        "sourceFileName": _snapshot_source_name(objects),
+        "objects": objects,
+        "resolvedConfig": config,
     }
 
 
@@ -499,6 +522,15 @@ class GkpSlicingPipeline(orca.slicing.SlicingPipelineCapabilityBase):
             "channel": "gkp-test",
         }
 
+    def on_load(self):
+        global _active_pipeline
+        _active_pipeline = self
+
+    def on_unload(self):
+        global _active_pipeline
+        if _active_pipeline is self:
+            _active_pipeline = None
+
     def execute(self, ctx):
         capture_steps = tuple(
             step
@@ -565,7 +597,62 @@ class GkpSlicingPipeline(orca.slicing.SlicingPipelineCapabilityBase):
             )
 
 
+def _active_pipeline_channel() -> str:
+    if _active_pipeline is None:
+        raise BridgeContractError("The GKP slicing-pipeline capability is not active")
+    config = json.loads(_active_pipeline.get_config() or "{}")
+    if not isinstance(config, dict):
+        raise BridgeContractError("Plugin configuration must be an object")
+    if not config.get("enabled", False):
+        raise BridgeContractError("The GKP slicing-pipeline capability is disabled")
+    channel = str(config.get("channel", ""))
+    if channel not in SUPPORTED_CHANNELS:
+        raise BridgeContractError("Unsupported GKP bridge channel")
+    return channel
+
+
+class GkpSendToGkpAction(orca.script.ScriptPluginCapabilityBase):
+    """Schedule a host-owned temporary export through Orca's public API."""
+
+    def get_name(self):
+        return "Send to GKP"
+
+    def execute(self):
+        try:
+            channel = _active_pipeline_channel()
+            plater = orca.host.plater()
+            export_to_temp = getattr(plater, "export_gcode_to_temp", None)
+            if not callable(export_to_temp):
+                raise BridgeContractError(
+                    "This OrcaSlicer build does not expose the supported temporary-export API"
+                )
+            _active_pipeline._slice_snapshot = capture_host_snapshot()
+            if export_to_temp() is not True:
+                _active_pipeline._slice_snapshot = None
+                raise BridgeContractError(
+                    "OrcaSlicer could not schedule the active plate for temporary export"
+                )
+            return orca.ExecutionResult.success(
+                json.dumps(
+                    {
+                        "adapterVersion": ADAPTER_VERSION,
+                        "channel": channel,
+                        "scheduled": True,
+                    },
+                    separators=(",", ":"),
+                )
+            )
+        except Exception as error:
+            if _active_pipeline is not None:
+                _active_pipeline._slice_snapshot = None
+            return orca.ExecutionResult.failure(
+                orca.PluginResult.RecoverableError,
+                f"Send to GKP was not started: {error}",
+            )
+
+
 @orca.plugin
 class GkpOrcaSlicerBridge(orca.base):
     def register_capabilities(self):
         orca.register_capability(GkpSlicingPipeline)
+        orca.register_capability(GkpSendToGkpAction)
