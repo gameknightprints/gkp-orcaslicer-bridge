@@ -32,7 +32,28 @@
           "required": ["name", "classification"],
           "properties": {
             "name": { "type": "string", "pattern": "^[^/\\\\]+\\.(?:3mf|stl)$" },
+            "title": { "type": "string", "maxLength": 500 },
             "classification": { "enum": ["3mf-sliced", "stl-mesh"] }
+          }
+        },
+        "printer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model": { "type": "string", "maxLength": 300 },
+            "profile": { "type": "string", "maxLength": 300 },
+            "nozzleDiameter": { "type": ["number", "null"], "minimum": 0, "maximum": 10 }
+          }
+        },
+        "process": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "profile": { "type": "string", "maxLength": 300 },
+            "layerHeight": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
+            "infill": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+            "wallCount": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 },
+            "supportUsed": { "type": ["boolean", "null"] }
           }
         },
         "totals": {
@@ -53,7 +74,70 @@
             "properties": {
               "id": { "type": "string", "minLength": 1 },
               "name": { "type": "string", "minLength": 1 },
-              "weightGrams": { "type": "number", "exclusiveMinimum": 0 }
+              "profileName": { "type": "string", "maxLength": 300 },
+              "materialType": { "type": "string", "maxLength": 100 },
+              "color": { "type": "string", "maxLength": 40 },
+              "weightGrams": { "type": "number", "exclusiveMinimum": 0 },
+              "volumeMl": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
+        "plates": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "materialIds", "products", "totals"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "name": { "type": "string", "maxLength": 300 },
+              "materialIds": {
+                "type": "array",
+                "maxItems": 200,
+                "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+              },
+              "products": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "name", "objectNames", "materialIds", "totals"],
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "name": { "type": "string", "maxLength": 500 },
+                    "objectNames": {
+                      "type": "array",
+                      "maxItems": 500,
+                      "items": { "type": "string", "maxLength": 300 }
+                    },
+                    "materialIds": {
+                      "type": "array",
+                      "maxItems": 200,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                    },
+                    "totals": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["printTimeSeconds", "filamentWeightGrams"],
+                      "properties": {
+                        "printTimeSeconds": { "type": "integer", "minimum": 1 },
+                        "filamentWeightGrams": { "type": "number", "exclusiveMinimum": 0 }
+                      }
+                    }
+                  }
+                }
+              },
+              "totals": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["printTimeSeconds", "filamentWeightGrams"],
+                "properties": {
+                  "printTimeSeconds": { "type": "integer", "minimum": 1 },
+                  "filamentWeightGrams": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              }
             }
           }
         }

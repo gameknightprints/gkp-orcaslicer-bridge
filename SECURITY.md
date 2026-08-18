@@ -12,12 +12,12 @@ Do not include access tokens, passwords, customer data or local file paths.
 
 ## Security boundaries
 
-- The plugin reads only the selected OrcaSlicer post-processing output and the
-  public GKP bridge manifest for the explicitly configured channel.
+- The plugin reads only the current OrcaSlicer model/settings snapshot and its
+  matching post-processing output.
 - It never reads GKP databases, licensing data, customer data or credentials.
-- It exports only bounded production totals and a source-file basename.
-- It never executes commands received from a bridge job or manifest.
+- It exports only bounded production context and a source-file basename.
+- It writes only to OrcaSlicer's own channel-isolated spool and never executes
+  commands received from a bridge job.
 - It never falls back from one GKP channel to another.
 - GKP must verify the release artifact SHA-256 against the separately published
   adapter manifest before installation.
-

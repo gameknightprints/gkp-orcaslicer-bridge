@@ -4,7 +4,7 @@ An independently versioned, open-source OrcaSlicer integration component for
 the local GKP slicer bridge. It normalizes bounded slicer output into the public
 GKP bridge job contract. It contains no proprietary GKP business logic.
 
-- Current adapter version: **0.1.0-alpha.1**
+- Current adapter version: **0.2.0-alpha.1**
 - License: **MIT**
 - Compatibility: bridge manifest `1`, external slicer job `1`, envelope `1`
 
@@ -23,38 +23,35 @@ This repository is deliberately separate from GKP - 3D Print Calculator.
 
 ## What the alpha does
 
-The plugin uses OrcaSlicer's documented Python slicing-pipeline capability at
-the G-code post-processing step. It:
+The plugin uses OrcaSlicer's documented Python slicing-pipeline capability. It:
 
-1. Parses standard G-code comments for print time and filament usage.
-2. Reads the public GKP bridge manifest for exactly one configured channel.
-3. Creates a bounded, short-lived versioned job envelope using atomic file
-   replacement.
-4. Never includes a local source path, credentials or secrets.
+1. Captures a single-use model, active-plate and resolved-settings snapshot
+   during the current slice.
+2. Requires the export-time settings to match that fresh snapshot exactly.
+3. Parses standard G-code comments for final time and per-material usage.
+4. Writes a bounded five-minute envelope atomically to OrcaSlicer's own,
+   channel-isolated GKP spool.
+5. Never modifies G-code or includes a local source path, credentials or secrets.
 
 The plugin is disabled by default. Its configuration must explicitly set:
 
 ```json
 {
   "enabled": true,
-  "channel": "gkp-test",
-  "source_file_name": "example.3mf"
+  "channel": "gkp-test"
 }
 ```
 
-`source_file_name` must be a basename ending in `.3mf` or `.stl`. This alpha
-does not guess the original model name from a generated G-code filename.
+The channel must be exactly `gkp`, `gkp-beta`, or `gkp-test`; the adapter never
+falls back between them. The source basename is obtained from Orca's current
+model. Ambiguous sources, stale snapshots and changed plate/settings fail closed.
 
 ## Important OrcaSlicer limitation
 
-The current documented OrcaSlicer Python audit policy permits plugin writes to
-the OrcaSlicer data directory and G-code working directory. A direct write to
-GKP's channel-specific job directory may therefore be rejected by the host.
-This component fails closed and reports a recoverable error in that case. A
-fully automatic handoff must not be claimed until the official plugin API
-provides a documented compatible path or the current behavior is verified on a
-supported OrcaSlicer release. GKP will not modify or redistribute OrcaSlicer to
-bypass this boundary.
+The adapter writes only below OrcaSlicer's own data directory. GKP can consume
+that spool while it is running, but this alpha does not wake a closed GKP app.
+The adapter fails closed if Orca's audit policy rejects the write. GKP will not
+modify or redistribute OrcaSlicer to bypass this boundary.
 
 Official references:
 

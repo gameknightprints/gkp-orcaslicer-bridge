@@ -31,7 +31,11 @@ def load_plugin():
     fake_orca.PluginResult = types.SimpleNamespace(RecoverableError="recoverable-error")
     fake_orca.slicing = types.SimpleNamespace(
         SlicingPipelineCapabilityBase=object,
-        Step=types.SimpleNamespace(psGCodePostProcess="post-process"),
+        Step=types.SimpleNamespace(
+            posSlice="post-slice",
+            psSkirtBrim="skirt-brim",
+            psGCodePostProcess="post-process",
+        ),
     )
     sys.modules["orca"] = fake_orca
 
@@ -41,4 +45,3 @@ def load_plugin():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
-

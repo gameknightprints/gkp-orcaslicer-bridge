@@ -23,8 +23,9 @@ jobs:
       - name: Verify deterministic artifact
         shell: pwsh
         run: |
-          $first = (Get-FileHash dist/gkp-orcaslicer-bridge-0.1.0-alpha.1.zip -Algorithm SHA256).Hash
+          $manifest = Get-Content dist/adapter-manifest.json | ConvertFrom-Json
+          $artifact = Join-Path dist $manifest.artifactFileName
+          $first = (Get-FileHash $artifact -Algorithm SHA256).Hash
           python scripts/build_release.py
-          $second = (Get-FileHash dist/gkp-orcaslicer-bridge-0.1.0-alpha.1.zip -Algorithm SHA256).Hash
+          $second = (Get-FileHash $artifact -Algorithm SHA256).Hash
           if ($first -ne $second) { throw "Release artifact is not deterministic" }
-

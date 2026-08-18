@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).parents[1]
-VERSION = "0.1.0-alpha.1"
+VERSION = "0.2.0-alpha.1"
 TAG = f"v{VERSION}"
 ARTIFACT = f"gkp-orcaslicer-bridge-{VERSION}.zip"
 DIST = ROOT / "dist"
@@ -24,7 +24,7 @@ RELEASE_FILES = (
     "README.md",
     "SECURITY.md",
 )
-ZIP_TIMESTAMP = (2026, 8, 17, 0, 0, 0)
+ZIP_TIMESTAMP = (2026, 8, 18, 0, 0, 0)
 
 
 def build_release() -> dict:
@@ -68,4 +68,3 @@ def build_release() -> dict:
 if __name__ == "__main__":
     result = build_release()
     print(json.dumps(result, indent=2))
-

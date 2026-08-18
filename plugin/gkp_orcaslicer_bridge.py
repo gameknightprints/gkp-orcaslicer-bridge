@@ -6,7 +6,7 @@
 # name = "GKP OrcaSlicer Bridge"
 # description = "Exports bounded slicer statistics to the public GKP bridge contract."
 # author = "Game kNight Prints"
-# version = "0.1.0-alpha.1"
+# version = "0.2.0-alpha.1"
 # ///
 
 """Independent OrcaSlicer adapter for the public GKP local bridge contract.
@@ -19,10 +19,10 @@ this plugin uses only its documented Python plugin API.
 from __future__ import annotations
 
 import json
-import ntpath
+import csv
+import hashlib
 import os
 import re
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -31,26 +31,47 @@ from typing import Any
 import orca
 
 
-ADAPTER_VERSION = "0.1.0-alpha.1"
-BRIDGE_MANIFEST_SCHEMA_VERSION = 1
+ADAPTER_VERSION = "0.2.0-alpha.1"
 JOB_SCHEMA_VERSION = 1
 ENVELOPE_VERSION = 1
 SUPPORTED_CHANNELS = ("gkp", "gkp-beta", "gkp-test")
 MAX_GCODE_BYTES = 32 * 1024 * 1024
 MAX_MATERIALS = 200
+JOB_TTL_SECONDS = 5 * 60
+MAX_ENVELOPE_BYTES = 540672
+SLICE_SNAPSHOT_MAX_AGE_SECONDS = 15 * 60
 
-_MANIFEST_KEYS = {
-    "envelopeVersion",
-    "jobDirectory",
-    "jobSchemaVersion",
-    "maxEnvelopeBytes",
-    "maxPayloadBytes",
-    "protocolScheme",
-    "protocolUrlTemplate",
-    "schemaVersion",
-    "ttlSeconds",
-    "updatedAt",
-}
+PIPELINE_CONFIG_KEYS = (
+    "print_settings_id",
+    "printer_settings_id",
+    "printer_model",
+    "nozzle_diameter",
+    "curr_bed_type",
+    "bed_type",
+    "filament_settings_id",
+    "filament_type",
+    "filament_colour",
+    "filament_density",
+    "layer_height",
+    "sparse_infill_density",
+    "wall_loops",
+    "enable_support",
+    "plate_name",
+)
+
+FRESHNESS_CONFIG_KEYS = (
+    "print_settings_id",
+    "printer_settings_id",
+    "nozzle_diameter",
+    "filament_settings_id",
+    "filament_type",
+    "filament_colour",
+    "layer_height",
+    "sparse_infill_density",
+    "wall_loops",
+    "enable_support",
+    "plate_name",
+)
 
 _TIME_PATTERNS = (
     re.compile(r"^;\s*TIME\s*:\s*(?P<seconds>\d+(?:\.\d+)?)\s*$", re.I),
@@ -72,12 +93,6 @@ _DURATION_PART_PATTERN = re.compile(
 
 class BridgeContractError(ValueError):
     """Raised when public bridge input violates the versioned contract."""
-
-
-def _positive_number(value: Any, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise BridgeContractError(f"{field} must be a positive number")
-    return float(value)
 
 
 def parse_duration_seconds(value: str) -> int | None:
@@ -147,155 +162,368 @@ def parse_gcode_stats(path: str | os.PathLike[str]) -> dict[str, Any]:
     return result
 
 
-def normalize_source_file_name(value: Any) -> str:
-    """Return a safe source basename; local source paths are never exported."""
+def _json_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    return str(value)
 
+
+def _config_values(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for key in keys:
+        try:
+            values[key] = _json_value(source.config_value(key))
+        except Exception as error:
+            values[key] = {"error": type(error).__name__}
+    return values
+
+
+def _safe_basename(value: Any) -> str:
     raw = str(value or "").strip()
-    if not raw or raw != ntpath.basename(raw) or raw != os.path.basename(raw):
-        raise BridgeContractError("source_file_name must be a basename")
-    suffix = Path(raw).suffix.lower()
-    if suffix not in {".3mf", ".stl"}:
-        raise BridgeContractError("source_file_name must end in .3mf or .stl")
-    return raw
+    return raw.replace("\\", "/").rsplit("/", 1)[-1] if raw else ""
 
 
-def bridge_manifest_path(channel: str, local_app_data: str | None = None) -> Path:
-    if channel not in SUPPORTED_CHANNELS:
-        raise BridgeContractError("Unsupported GKP bridge channel")
-    root = local_app_data or os.environ.get("LOCALAPPDATA", "")
-    if not root:
-        raise BridgeContractError("LOCALAPPDATA is unavailable")
-    return Path(root) / "Game kNight Prints" / "GKP Slicer Bridge" / f"{channel}.json"
+def _model_fingerprint(model: Any) -> tuple[str, list[dict[str, Any]]]:
+    objects: list[dict[str, Any]] = []
+    for model_object in model.objects():
+        volumes = [
+            {
+                "id": int(volume.id()),
+                "name": str(volume.name),
+                "type": str(volume.type()),
+                "facets": int(volume.facets_count()),
+                "volumeMm3": float(volume.volume()),
+            }
+            for volume in model_object.volumes()
+        ]
+        objects.append(
+            {
+                "id": int(model_object.id()),
+                "name": str(model_object.name),
+                "sourceFileName": _safe_basename(getattr(model_object, "input_file", "")),
+                "moduleName": str(getattr(model_object, "module_name", "") or ""),
+                "instances": int(model_object.instance_count()),
+                "volumes": volumes,
+            }
+        )
+    canonical = json.dumps(objects, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest(), objects
 
 
-def load_bridge_manifest(path: str | os.PathLike[str], channel: str) -> dict[str, Any]:
-    """Load the public manifest with exact-key and channel-isolation checks."""
-
-    raw = Path(path).read_text(encoding="utf-8")
-    manifest = json.loads(raw)
-    if not isinstance(manifest, dict) or set(manifest) != _MANIFEST_KEYS:
-        raise BridgeContractError("Bridge manifest fields do not match schema version 1")
-    if manifest["schemaVersion"] != BRIDGE_MANIFEST_SCHEMA_VERSION:
-        raise BridgeContractError("Unsupported bridge manifest schema version")
-    if manifest["jobSchemaVersion"] != JOB_SCHEMA_VERSION:
-        raise BridgeContractError("Unsupported external slicer job schema version")
-    if manifest["envelopeVersion"] != ENVELOPE_VERSION:
-        raise BridgeContractError("Unsupported job envelope version")
-    if manifest["protocolScheme"] != "gkp":
-        raise BridgeContractError("Unsupported bridge protocol scheme")
-
-    job_directory = str(manifest["jobDirectory"])
-    if not (os.path.isabs(job_directory) or ntpath.isabs(job_directory)):
-        raise BridgeContractError("jobDirectory must be absolute")
-    if ntpath.basename(ntpath.normpath(job_directory)).lower() != channel.lower():
-        raise BridgeContractError("jobDirectory does not match the configured channel")
-
-    _positive_number(manifest["maxPayloadBytes"], "maxPayloadBytes")
-    _positive_number(manifest["maxEnvelopeBytes"], "maxEnvelopeBytes")
-    ttl = _positive_number(manifest["ttlSeconds"], "ttlSeconds")
-    if ttl > 300:
-        raise BridgeContractError("ttlSeconds exceeds the public bridge maximum")
-    return manifest
+def _snapshot_source_name(objects: list[dict[str, Any]]) -> str:
+    names: list[str] = []
+    for model_object in objects:
+        name = _safe_basename(model_object.get("sourceFileName"))
+        if (
+            name
+            and name.lower().endswith((".stl", ".3mf"))
+            and name.lower() not in {item.lower() for item in names}
+        ):
+            names.append(name)
+    return names[0] if len(names) == 1 else ""
 
 
-def build_job_payload(
-    stats: dict[str, Any], source_file_name: str, slicer_version: str = ""
-) -> dict[str, Any]:
-    source_name = normalize_source_file_name(source_file_name)
-    time_seconds = stats.get("printTimeSeconds")
-    weights = stats.get("materialWeightsGrams") or []
-    if not time_seconds and not weights:
-        raise BridgeContractError("No supported print time or filament weight was found")
+def capture_slice_snapshot(ctx: Any, now_ms: int | None = None) -> dict[str, Any]:
+    """Bind the current plate, model and resolved settings to one slice run."""
 
-    materials = [
-        {
-            "id": f"filament-{index + 1}",
-            "name": f"Filament {index + 1}",
+    model = ctx.print.model()
+    model_hash, objects = _model_fingerprint(model)
+    return {
+        "capturedAtEpochMs": int(now_ms if now_ms is not None else time.time() * 1000),
+        "activePlateIndex": int(model.current_plate_index()),
+        "modelFingerprintSha256": model_hash,
+        "sourceFileName": _snapshot_source_name(objects),
+        "objects": objects,
+        "resolvedConfig": _config_values(ctx, PIPELINE_CONFIG_KEYS),
+    }
+
+
+def _plain_config_value(values: dict[str, Any], key: str) -> Any:
+    value = values.get(key)
+    return None if isinstance(value, dict) and "error" in value else value
+
+
+def snapshot_matches_export(
+    snapshot: dict[str, Any],
+    export_config: dict[str, Any],
+    now_ms: int | None = None,
+) -> bool:
+    current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    age_ms = current_ms - int(snapshot.get("capturedAtEpochMs") or 0)
+    if age_ms < 0 or age_ms > SLICE_SNAPSHOT_MAX_AGE_SECONDS * 1000:
+        return False
+    snapshot_config = snapshot.get("resolvedConfig") or {}
+    for key in FRESHNESS_CONFIG_KEYS:
+        left = snapshot_config.get(key)
+        right = export_config.get(key)
+        if isinstance(left, dict) and "error" in left:
+            return False
+        if isinstance(right, dict) and "error" in right:
+            return False
+        if str(left or "").strip() != str(right or "").strip():
+            return False
+    return True
+
+
+def _first_match(text: str, patterns: tuple[str, ...]) -> str:
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def parse_gcode_facts(path: str | os.PathLike[str]) -> dict[str, str]:
+    source = Path(path)
+    if source.stat().st_size > MAX_GCODE_BYTES:
+        raise BridgeContractError("G-code exceeds the 32 MiB parser limit")
+    text = source.read_text(encoding="utf-8", errors="replace")
+    return {
+        "estimatedPrintTime": _first_match(
+            text,
+            (
+                r"total estimated time:\s*([^;\r\n]+)",
+                r"estimated printing time[^=]*=\s*([^;\r\n]+)",
+            ),
+        ),
+        "totalFilamentWeightG": _first_match(
+            text,
+            (
+                r"total filament weight\s*\[g\]\s*:\s*([\d.]+)",
+                r"total filament used\s*\[g\]\s*=\s*([\d.]+)",
+            ),
+        ),
+        "filamentUsedG": _first_match(text, (r"filament used\s*\[g\]\s*=\s*([^\r\n]+)",)),
+        "filamentUsedCm3": _first_match(text, (r"filament used\s*\[cm3\]\s*=\s*([^\r\n]+)",)),
+    }
+
+
+def _split_values(value: Any, delimiter: str) -> list[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    if delimiter == ";":
+        return [item.strip() for item in next(csv.reader([raw], delimiter=";", quotechar='"'))]
+    return [item.strip() for item in raw.split(delimiter)]
+
+
+def _number(value: Any) -> float | None:
+    try:
+        number = float(str(value).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+def _integer(value: Any) -> int | None:
+    number = _number(value)
+    return int(number) if number is not None else None
+
+
+def _boolean(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    raw = str(value or "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off", ""}:
+        return False
+    return None
+
+
+def _material_payloads(facts: dict[str, str], config: dict[str, Any]) -> list[dict[str, Any]]:
+    weights = [_number(item) for item in _split_values(facts.get("filamentUsedG"), ",")]
+    volumes = [_number(item) for item in _split_values(facts.get("filamentUsedCm3"), ",")]
+    types = _split_values(_plain_config_value(config, "filament_type"), ";")
+    colors = _split_values(_plain_config_value(config, "filament_colour"), ";")
+    profiles = _split_values(_plain_config_value(config, "filament_settings_id"), ";")
+    materials: list[dict[str, Any]] = []
+    for index, weight in enumerate(weights[:MAX_MATERIALS]):
+        if weight is None or weight <= 0:
+            continue
+        material_type = types[index] if index < len(types) else ""
+        profile = profiles[index] if index < len(profiles) else ""
+        material: dict[str, Any] = {
+            "id": f"material-{index + 1}",
+            "name": profile or material_type or f"Material {index + 1}",
+            "profileName": profile,
+            "materialType": material_type,
+            "color": colors[index] if index < len(colors) else "",
             "weightGrams": weight,
         }
-        for index, weight in enumerate(weights[:MAX_MATERIALS])
-    ]
-    totals: dict[str, Any] = {}
-    if time_seconds:
-        totals["printTimeSeconds"] = int(time_seconds)
-    if weights:
-        totals["filamentWeightGrams"] = round(sum(weights), 4)
+        if index < len(volumes) and volumes[index] is not None:
+            material["volumeMl"] = volumes[index]
+        materials.append(material)
+    return materials
 
-    classification = "3mf-sliced" if source_name.lower().endswith(".3mf") else "stl-mesh"
+
+def build_snapshot_job_payload(
+    *,
+    ctx: Any,
+    facts: dict[str, str],
+    config: dict[str, Any],
+    snapshot: dict[str, Any],
+    job_id: str,
+) -> dict[str, Any]:
+    source_name = _safe_basename(snapshot.get("sourceFileName"))
+    if not source_name.lower().endswith((".stl", ".3mf")):
+        raise BridgeContractError("The slice does not expose one unambiguous STL or 3MF source")
+    print_time_seconds = parse_duration_seconds(facts.get("estimatedPrintTime", ""))
+    materials = _material_payloads(facts, config)
+    if not print_time_seconds or not materials:
+        raise BridgeContractError("The G-code does not contain complete time and material totals")
+    total_weight = _number(facts.get("totalFilamentWeightG"))
+    if total_weight is None:
+        total_weight = round(sum(item["weightGrams"] for item in materials), 6)
+    plate_index = int(snapshot.get("activePlateIndex") or 0)
+    plate_name = str(_plain_config_value(config, "plate_name") or "").strip() or f"Plate {plate_index + 1}"
+    nozzle_values = _split_values(_plain_config_value(config, "nozzle_diameter"), ",")
+    nozzle_diameter = _number(nozzle_values[0]) if nozzle_values else None
+    totals = {"printTimeSeconds": print_time_seconds, "filamentWeightGrams": total_weight}
+    material_ids = [item["id"] for item in materials]
     return {
         "schemaVersion": JOB_SCHEMA_VERSION,
+        "jobId": job_id,
         "slicer": {
             "id": "orca-slicer",
             "name": "OrcaSlicer",
-            "version": str(slicer_version or "")[:64],
+            "version": str(getattr(ctx, "orca_version", ""))[:64],
+        },
+        "sourceFile": {
+            "name": source_name,
+            "title": Path(source_name).stem,
+            "classification": "stl-mesh" if source_name.lower().endswith(".stl") else "3mf-sliced",
+        },
+        "printer": {
+            "model": str(_plain_config_value(config, "printer_model") or ""),
+            "profile": str(_plain_config_value(config, "printer_settings_id") or ""),
+            "nozzleDiameter": nozzle_diameter,
+        },
+        "process": {
+            "profile": str(_plain_config_value(config, "print_settings_id") or ""),
+            "layerHeight": _number(_plain_config_value(config, "layer_height")),
+            "infill": _number(_plain_config_value(config, "sparse_infill_density")),
+            "wallCount": _integer(_plain_config_value(config, "wall_loops")),
+            "supportUsed": _boolean(_plain_config_value(config, "enable_support")),
         },
         "materials": materials,
+        "plates": [
+            {
+                "id": f"plate-{plate_index + 1}",
+                "name": plate_name,
+                "materialIds": material_ids,
+                "products": [
+                    {
+                        "id": f"plate-{plate_index + 1}-product-1",
+                        "name": Path(source_name).stem,
+                        "objectNames": [
+                            str(item.get("name") or "")
+                            for item in snapshot.get("objects") or []
+                            if str(item.get("name") or "").strip()
+                        ],
+                        "materialIds": material_ids,
+                        "totals": totals,
+                    }
+                ],
+                "totals": totals,
+            }
+        ],
         "totals": totals,
-        "sourceFile": {"name": source_name, "classification": classification},
     }
 
 
-def build_job_envelope(payload: dict[str, Any], ttl_seconds: int, now_ms: int | None = None) -> dict[str, Any]:
-    job_id = str(uuid.uuid4())
+def spool_directory(channel: str, app_data: str | None = None) -> Path:
+    if channel not in SUPPORTED_CHANNELS:
+        raise BridgeContractError("Unsupported GKP bridge channel")
+    root = app_data or os.environ.get("APPDATA", "")
+    if not root:
+        raise BridgeContractError("APPDATA is unavailable")
+    return Path(root) / "OrcaSlicer" / "gkp-bridge" / "outbox" / channel
+
+
+def write_spool_envelope(
+    payload: dict[str, Any],
+    channel: str,
+    *,
+    app_data: str | None = None,
+    now_ms: int | None = None,
+) -> Path:
+    job_id = str(payload.get("jobId") or "").lower()
+    try:
+        if str(uuid.UUID(job_id)) != job_id:
+            raise ValueError
+    except (ValueError, AttributeError):
+        raise BridgeContractError("Job ID must be a canonical UUID") from None
     created_at = int(now_ms if now_ms is not None else time.time() * 1000)
-    return {
+    envelope = {
         "envelopeVersion": ENVELOPE_VERSION,
         "jobId": job_id,
         "createdAt": created_at,
-        "expiresAt": created_at + int(ttl_seconds) * 1000,
-        "payload": {**payload, "jobId": job_id},
+        "expiresAt": created_at + JOB_TTL_SECONDS * 1000,
+        "payload": payload,
     }
-
-
-def write_job_atomically(manifest: dict[str, Any], envelope: dict[str, Any]) -> Path:
-    """Write exactly one bounded job to the manifest-selected channel directory."""
-
-    payload_bytes = json.dumps(envelope["payload"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    envelope_bytes = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    if len(payload_bytes) > int(manifest["maxPayloadBytes"]):
-        raise BridgeContractError("Job payload exceeds the bridge limit")
-    if len(envelope_bytes) > int(manifest["maxEnvelopeBytes"]):
+    serialized = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(serialized) > MAX_ENVELOPE_BYTES:
         raise BridgeContractError("Job envelope exceeds the bridge limit")
-
-    destination = Path(manifest["jobDirectory"])
+    destination = spool_directory(channel, app_data)
     destination.mkdir(parents=True, exist_ok=True)
-    final_path = destination / f"{envelope['jobId']}.json"
-    descriptor, temporary_name = tempfile.mkstemp(prefix=".gkp-", suffix=".tmp", dir=destination)
+    temporary = destination / f".{job_id}.{os.getpid()}.tmp"
+    target = destination / f"{job_id}.json"
     try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(envelope_bytes)
+        with temporary.open("xb") as handle:
+            handle.write(serialized)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_name, final_path)
-    except Exception:
+        os.replace(temporary, target)
+    finally:
         try:
-            os.unlink(temporary_name)
-        except FileNotFoundError:
+            temporary.unlink(missing_ok=True)
+        except OSError:
             pass
-        raise
-    return final_path
+    return target
 
 
 class GkpSlicingPipeline(orca.slicing.SlicingPipelineCapabilityBase):
     """Documented OrcaSlicer post-processing capability."""
 
     def get_name(self):
-        return "GKP OrcaSlicer Bridge"
+        return "GKP: Send exported slice"
 
     def get_default_config(self):
         return {
             "enabled": False,
             "channel": "gkp-test",
-            "source_file_name": "",
         }
 
     def execute(self, ctx):
+        capture_steps = tuple(
+            step
+            for step in (
+                getattr(orca.slicing.Step, "posSlice", None),
+                getattr(orca.slicing.Step, "psSkirtBrim", None),
+            )
+            if step is not None
+        )
+        if ctx.step in capture_steps and getattr(ctx, "print", None) is not None:
+            try:
+                self._slice_snapshot = capture_slice_snapshot(ctx)
+            except Exception as error:
+                self._slice_snapshot = {"captureError": type(error).__name__}
+            return orca.ExecutionResult.success()
+
         if ctx.step != orca.slicing.Step.psGCodePostProcess:
             return orca.ExecutionResult.success()
         if ctx.cancelled():
+            self._slice_snapshot = None
             return orca.ExecutionResult.skipped("Slicing was cancelled")
 
         try:
+            snapshot = getattr(self, "_slice_snapshot", None)
+            self._slice_snapshot = None
             config = json.loads(self.get_config() or "{}")
             if not isinstance(config, dict):
                 raise BridgeContractError("Plugin configuration must be an object")
@@ -303,18 +531,29 @@ class GkpSlicingPipeline(orca.slicing.SlicingPipelineCapabilityBase):
                 return orca.ExecutionResult.skipped("GKP bridge is disabled")
 
             channel = str(config.get("channel", ""))
-            source_name = normalize_source_file_name(config.get("source_file_name"))
-            manifest = load_bridge_manifest(bridge_manifest_path(channel), channel)
-            stats = parse_gcode_stats(ctx.gcode_path)
-            payload = build_job_payload(stats, source_name, getattr(ctx, "orca_version", ""))
-            envelope = build_job_envelope(payload, int(manifest["ttlSeconds"]))
-            job_path = write_job_atomically(manifest, envelope)
+            if channel not in SUPPORTED_CHANNELS:
+                raise BridgeContractError("Unsupported GKP bridge channel")
+            if not snapshot or snapshot.get("captureError"):
+                raise BridgeContractError("No complete snapshot exists for the current slice")
+            resolved_config = _config_values(ctx, PIPELINE_CONFIG_KEYS)
+            if not snapshot_matches_export(snapshot, resolved_config):
+                raise BridgeContractError("Slice settings no longer match the exported G-code")
+            facts = parse_gcode_facts(ctx.gcode_path)
+            job_id = str(uuid.uuid4()).lower()
+            payload = build_snapshot_job_payload(
+                ctx=ctx,
+                facts=facts,
+                config=resolved_config,
+                snapshot=snapshot,
+                job_id=job_id,
+            )
+            write_spool_envelope(payload, channel)
             return orca.ExecutionResult.success(
                 json.dumps(
                     {
                         "adapterVersion": ADAPTER_VERSION,
-                        "jobId": envelope["jobId"],
-                        "jobFile": job_path.name,
+                        "jobId": job_id,
+                        "channel": channel,
                     },
                     separators=(",", ":"),
                 )
@@ -330,4 +569,3 @@ class GkpSlicingPipeline(orca.slicing.SlicingPipelineCapabilityBase):
 class GkpOrcaSlicerBridge(orca.base):
     def register_capabilities(self):
         orca.register_capability(GkpSlicingPipeline)
-
